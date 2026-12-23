@@ -291,7 +291,7 @@ public class WebServer {
                     StringBuilder sb = new StringBuilder("[");
                     try (PreparedStatement ps = c.prepareStatement(
                             "SELECT b.booking_id, b.passenger_name, se.label, b.board_seq, b.alight_seq, " +
-                                    "       s1.name, s2.name, b.fare_amount " +
+                                    "       s1.name, s2.name, b.fare_paid " +
                                     "FROM bookings b " +
                                     "JOIN seats se ON se.seat_id = b.seat_id " +
                                     "JOIN trips t ON t.trip_id = b.trip_id " +
@@ -529,7 +529,8 @@ public class WebServer {
                                             .append(",\"boardSeq\":").append(rs.getInt(3))
                                             .append(",\"alightSeq\":").append(rs.getInt(4))
                                             .append(",\"status\":\"").append(escape(rs.getString(5))).append("\"")
-                                            .append(",\"createdAt\":\"").append(escape(String.valueOf(rs.getTimestamp(6)))).append("\"}");
+                                            .append(",\"createdAt\":\"")
+                                            .append(escape(String.valueOf(rs.getTimestamp(6)))).append("\"}");
                                 }
                             }
                         }
@@ -977,7 +978,8 @@ public class WebServer {
             StringBuilder sb = new StringBuilder("[");
             for (int i = 0; i < stopSeqs.size(); i++) {
                 int seq = stopSeqs.get(i);
-                if (i > 0) sb.append(",");
+                if (i > 0)
+                    sb.append(",");
 
                 List<String> boarding = new ArrayList<>();
                 List<String> alighting = new ArrayList<>();
@@ -987,9 +989,12 @@ public class WebServer {
                     int bSeq = Integer.parseInt(b[2]);
                     int aSeq = Integer.parseInt(b[3]);
                     String label = b[0] + " (" + b[1] + ")";
-                    if (bSeq == seq) boarding.add(label);
-                    else if (aSeq == seq) alighting.add(label);
-                    else if (bSeq < seq && aSeq > seq) staying.add(label);
+                    if (bSeq == seq)
+                        boarding.add(label);
+                    else if (aSeq == seq)
+                        alighting.add(label);
+                    else if (bSeq < seq && aSeq > seq)
+                        staying.add(label);
                 }
 
                 sb.append("{\"seq\":").append(seq)
@@ -1047,9 +1052,12 @@ public class WebServer {
                     int bSeq = Integer.parseInt(b[2]);
                     int aSeq = Integer.parseInt(b[3]);
                     String label = b[0] + " (" + b[1] + ")";
-                    if (bSeq == seq) boarding.add(label);
-                    else if (aSeq == seq) alighting.add(label);
-                    else if (bSeq < seq && aSeq > seq) staying.add(label);
+                    if (bSeq == seq)
+                        boarding.add(label);
+                    else if (aSeq == seq)
+                        alighting.add(label);
+                    else if (bSeq < seq && aSeq > seq)
+                        staying.add(label);
                 }
                 csv.append(seq).append(",\"")
                         .append(names.get(seq).replace("\"", "\"\"")).append("\",\"")
