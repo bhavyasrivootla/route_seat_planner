@@ -76,11 +76,11 @@
 
       <div id="loginForm">
         <div class="field">
-          <label>Email</label>
+          <label for="loginEmail">Email</label>
           <input id="loginEmail" type="email" placeholder="you@example.com" />
         </div>
         <div class="field">
-          <label>Password</label>
+          <label for="loginPass">Password</label>
           <input id="loginPass" type="password" placeholder="••••••••" />
         </div>
         <button class="btn btn-primary" onclick="doLogin()">Sign In</button>
@@ -88,15 +88,15 @@
 
       <div id="registerForm" style="display:none;">
         <div class="field">
-          <label>Full Name</label>
+          <label for="regName">Full Name</label>
           <input id="regName" type="text" placeholder="Your Name" />
         </div>
         <div class="field">
-          <label>Email</label>
+          <label for="regEmail">Email</label>
           <input id="regEmail" type="email" placeholder="you@example.com" />
         </div>
         <div class="field">
-          <label>Password</label>
+          <label for="regPass">Password</label>
           <input id="regPass" type="password" placeholder="Min 4 characters" />
         </div>
         <button class="btn btn-primary" onclick="doRegister()">Create Account</button>
@@ -116,6 +116,7 @@
         <button class="nav-btn" data-page="book" onclick="nav('book', this)">Book a Segment</button>
         <button class="nav-btn" data-page="bookings" onclick="nav('bookings', this)">My Bookings</button>
         <button class="nav-btn" data-page="reports" onclick="nav('reports', this)">Reports</button>
+        <button class="nav-btn" data-page="manifest" onclick="nav('manifest', this)">Manifest</button>
         <button class="nav-btn" data-page="race" onclick="nav('race', this)">Race Mode Tester</button>
 
         <div class="sidebar-footer">
@@ -141,7 +142,8 @@
             <p style="color:#94a3b8;line-height:1.6;">
               Use the sidebar to view the live <strong>Seat &amp; Stop Matrix</strong>, book any
               half-open segment <code>[board_seq, alight_seq)</code>, manage <strong>My Bookings</strong>,
-              review <strong>Reports</strong>, or run the <strong>Race Mode</strong> concurrency test against MySQL.
+              review <strong>Reports</strong>, export the <strong>Manifest</strong>, or run the
+              <strong>Race Mode</strong> concurrency test against MySQL.
             </p>
           </div>
         </section>
@@ -166,11 +168,11 @@
           <div class="page-header"><h2>Book a Segment</h2></div>
           <div class="panel">
             <div class="field">
-              <label>Passenger Name</label>
+              <label for="pName">Passenger Name</label>
               <input id="pName" type="text" placeholder="Leave blank to use your account name" />
             </div>
             <div class="field">
-              <label>Boarding Stop</label>
+              <label for="fromStop">Boarding Stop</label>
               <select id="fromStop">
                 <option value="1">1: Airport</option>
                 <option value="2">2: Tech Park</option>
@@ -179,7 +181,7 @@
               </select>
             </div>
             <div class="field">
-              <label>Alighting Stop</label>
+              <label for="toStop">Alighting Stop</label>
               <select id="toStop">
                 <option value="2">2: Tech Park</option>
                 <option value="3">3: Central Station</option>
@@ -187,8 +189,15 @@
                 <option value="5" selected>5: Downtown</option>
               </select>
             </div>
+            <div id="pricePreview" style="margin:12px 0;padding:10px 12px;border-radius:8px;background:#0f172a;border:1px solid #334155;font-size:0.88rem;color:#cbd5e1;">
+              Loading live fare...
+            </div>
             <button class="btn btn-success" onclick="bookSegment()">Confirm Booking</button>
             <div id="bookMsg" class="msg"></div>
+            <div id="splitBox" style="display:none;margin-top:14px;padding:14px;border-radius:10px;background:#0f172a;border:1px solid #3b82f6;font-size:0.88rem;line-height:1.5;"></div>
+            <div id="waitlistOffer" style="display:none;margin-top:12px;">
+              <button class="btn btn-muted" onclick="joinWaitlist()">Join Waitlist for This Segment</button>
+            </div>
           </div>
         </section>
 
@@ -212,6 +221,21 @@
             </thead>
             <tbody></tbody>
           </table>
+
+          <div style="margin-top:28px;">
+            <h3 style="margin-bottom:12px;font-size:1.1rem;">Waitlist Queue</h3>
+            <table id="waitlistTable">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Passenger</th>
+                  <th>Segment</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </section>
 
         <!-- Reports Page -->
@@ -236,6 +260,28 @@
             <h3 style="margin-bottom:12px;font-size:1.05rem;">Per-Seat Reuse (Passengers Served)</h3>
             <div id="seatReuseChips" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
           </div>
+        </section>
+
+        <!-- Boarding Manifest Page -->
+        <section id="page-manifest" class="page">
+          <div class="page-header">
+            <h2>Stop-by-Stop Boarding Manifest</h2>
+            <div style="display:flex;gap:10px;">
+              <button class="btn btn-muted" onclick="loadManifest()">Refresh</button>
+              <button class="btn btn-success" onclick="downloadManifestCsv()">Download CSV</button>
+            </div>
+          </div>
+          <table id="manifestTable">
+            <thead>
+              <tr>
+                <th>Stop</th>
+                <th>Boarding</th>
+                <th>Alighting</th>
+                <th>Staying On</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
         </section>
 
         <!-- Race Mode Page -->
@@ -337,8 +383,10 @@
       document.getElementById('page-' + page).classList.add('active');
       btn.classList.add('active');
       if (page === 'seatmap' || page === 'overview') loadMatrix();
+      if (page === 'book') updateQuotePreview();
       if (page === 'bookings') loadBookings();
       if (page === 'reports') loadReports();
+      if (page === 'manifest') loadManifest();
     }
 
     async function loadMatrix() {
@@ -392,13 +440,63 @@
       const name = document.getElementById('pName').value.trim();
       const from = document.getElementById('fromStop').value;
       const to = document.getElementById('toStop').value;
+      const splitBox = document.getElementById('splitBox');
+      const wlOffer = document.getElementById('waitlistOffer');
+      splitBox.style.display = 'none';
+      splitBox.innerHTML = '';
+      wlOffer.style.display = 'none';
+
       const res = await fetch(`/api/book?name=${encodeURIComponent(name)}&from=${from}&to=${to}`, { method: 'POST', headers: authHeaders() });
       const r = await res.json();
       if (r.ok) {
         showMsg('bookMsg', `Booked <strong>${r.passenger}</strong> on seat <strong>${r.seat}</strong> (Fare: ${r.fare} INR)`, 'ok');
         loadMatrix();
+        updateQuotePreview();
       } else {
         showMsg('bookMsg', r.error || 'Booking failed.', 'err');
+        if ((r.error || '').includes('NO_SEATS')) {
+          wlOffer.style.display = 'block';
+          const sRes = await fetch(`/api/split?from=${from}&to=${to}`, { headers: authHeaders() });
+          const s = await sRes.json();
+          if (s.found) {
+            splitBox.style.display = 'block';
+            splitBox.innerHTML = `
+              <div style="color:#93c5fd;font-weight:600;margin-bottom:6px;">Split-Ticket Available! (1 Seat Change)</div>
+              <div>Leg 1: <strong>${s.fromName} &rarr; ${s.midName}</strong> on Seat <strong>${s.leg1Seat}</strong></div>
+              <div style="margin-bottom:10px;">Leg 2: <strong>${s.midName} &rarr; ${s.toName}</strong> on Seat <strong>${s.leg2Seat}</strong></div>
+              <button class="btn btn-primary" onclick="bookSplit(${from}, ${s.mid}, ${to})">Book Both Legs</button>
+            `;
+          }
+        }
+      }
+    }
+
+    async function bookSplit(from, mid, to) {
+      const name = document.getElementById('pName').value.trim();
+      const r1 = await (await fetch(`/api/book?name=${encodeURIComponent(name)}&from=${from}&to=${mid}`, { method: 'POST', headers: authHeaders() })).json();
+      const r2 = await (await fetch(`/api/book?name=${encodeURIComponent(name)}&from=${mid}&to=${to}`, { method: 'POST', headers: authHeaders() })).json();
+      document.getElementById('splitBox').style.display = 'none';
+      document.getElementById('waitlistOffer').style.display = 'none';
+      if (r1.ok && r2.ok) {
+        showMsg('bookMsg', `Split-Ticket Booked! Leg 1: <strong>${r1.seat}</strong> (${r1.fare} INR) | Leg 2: <strong>${r2.seat}</strong> (${r2.fare} INR)`, 'ok');
+        loadMatrix();
+        updateQuotePreview();
+      } else {
+        showMsg('bookMsg', (r1.error || '') + ' ' + (r2.error || ''), 'err');
+      }
+    }
+
+    async function joinWaitlist() {
+      const name = document.getElementById('pName').value.trim();
+      const from = document.getElementById('fromStop').value;
+      const to = document.getElementById('toStop').value;
+      const res = await fetch(`/api/waitlist?name=${encodeURIComponent(name)}&from=${from}&to=${to}`, { method: 'POST', headers: authHeaders() });
+      const data = await res.json();
+      if (data.ok) {
+        document.getElementById('waitlistOffer').style.display = 'none';
+        showMsg('bookMsg', `Added to waitlist for stops <strong>${from} &rarr; ${to}</strong>.`, 'ok');
+      } else {
+        showMsg('bookMsg', data.error || 'Could not join waitlist.', 'err');
       }
     }
 
@@ -413,12 +511,18 @@
     }
 
     async function loadBookings() {
+      loadWaitlist();
       const res = await fetch('/api/bookings', { headers: authHeaders() });
       if (res.status === 401) { doLogout(); return; }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Failed to load bookings' }));
+        showMsg('bookingActionMsg', err.error || 'Failed to load bookings.', 'err');
+        return;
+      }
       const rows = await res.json();
       const tbody = document.querySelector('#bookingsTable tbody');
       tbody.innerHTML = '';
-      if (rows.length === 0) {
+      if (!Array.isArray(rows) || rows.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" style="color:#64748b;padding:20px;">No active bookings yet.</td></tr>';
         return;
       }
@@ -442,11 +546,33 @@
       }
     }
 
+    async function loadWaitlist() {
+      const res = await fetch('/api/waitlist', { headers: authHeaders() });
+      if (!res.ok) return;
+      const rows = await res.json();
+      const tbody = document.querySelector('#waitlistTable tbody');
+      tbody.innerHTML = '';
+      if (!Array.isArray(rows) || rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4" style="color:#64748b;padding:16px;">Waitlist is empty.</td></tr>';
+        return;
+      }
+      for (const w of rows) {
+        const color = w.status === 'NOTIFIED' ? '#34d399' : '#fbbf24';
+        tbody.innerHTML += `<tr>
+          <td>#${w.id}</td>
+          <td><strong>${w.passenger}</strong></td>
+          <td>Stop ${w.boardSeq} &rarr; Stop ${w.alightSeq}</td>
+          <td style="color:${color};font-weight:600;">${w.status}</td>
+        </tr>`;
+      }
+    }
+
     async function cancelBooking(id) {
       const res = await fetch(`/api/cancel?id=${id}`, { method: 'POST', headers: authHeaders() });
       const data = await res.json();
       if (data.ok) {
-        showMsg('bookingActionMsg', `Booking #${id} cancelled. Refund: <strong>${data.refund} INR</strong>`, 'ok');
+        const note = data.notified ? ` | Waitlist notified: <strong>${data.notified}</strong>` : '';
+        showMsg('bookingActionMsg', `Booking #${id} cancelled. Refund: <strong>${data.refund} INR</strong>${note}`, 'ok');
         loadBookings();
         loadMatrix();
       } else {
@@ -458,7 +584,8 @@
       const res = await fetch(`/api/shorten?id=${id}&to=${newTo}`, { method: 'POST', headers: authHeaders() });
       const data = await res.json();
       if (data.ok) {
-        showMsg('bookingActionMsg', `Booking #${id} shortened (${data.type}). New Fare: <strong>${data.newFare} INR</strong> | Refund: <strong>${data.refund} INR</strong>`, 'ok');
+        const note = data.notified ? ` | Waitlist notified: <strong>${data.notified}</strong>` : '';
+        showMsg('bookingActionMsg', `Booking #${id} shortened (${data.type}). New Fare: <strong>${data.newFare} INR</strong> | Refund: <strong>${data.refund} INR</strong>${note}`, 'ok');
         loadBookings();
         loadMatrix();
       } else {
@@ -501,6 +628,61 @@
         chips.innerHTML += `<span style="background:${bg};border:1px solid #334155;padding:6px 12px;border-radius:8px;font-size:0.82rem;"><strong>${su.label}</strong>: ${su.passengers} pax</span>`;
       }
     }
+
+    async function loadManifest() {
+      const res = await fetch('/api/manifest', { headers: authHeaders() });
+      if (res.status === 401) { doLogout(); return; }
+      const rows = await res.json();
+      const tbody = document.querySelector('#manifestTable tbody');
+      tbody.innerHTML = '';
+      if (!Array.isArray(rows) || rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4" style="color:#64748b;padding:20px;">No stops found.</td></tr>';
+        return;
+      }
+      for (const s of rows) {
+        tbody.innerHTML += `<tr>
+          <td class="seat">${s.seq}. ${s.name}</td>
+          <td style="text-align:left;color:#34d399;">${s.boarding || '<span style="color:#475569;">—</span>'}</td>
+          <td style="text-align:left;color:#f87171;">${s.alighting || '<span style="color:#475569;">—</span>'}</td>
+          <td style="text-align:left;color:#cbd5e1;">${s.staying || '<span style="color:#475569;">—</span>'}</td>
+        </tr>`;
+      }
+    }
+
+    async function downloadManifestCsv() {
+      const res = await fetch('/api/manifest.csv', { headers: authHeaders() });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'boarding_manifest.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    async function updateQuotePreview() {
+      const from = document.getElementById('fromStop').value;
+      const to = document.getElementById('toStop').value;
+      const box = document.getElementById('pricePreview');
+      if (Number(from) >= Number(to)) {
+        box.innerHTML = '<span style="color:#fca5a5;">Alighting stop must be after boarding stop.</span>';
+        return;
+      }
+      const res = await fetch(`/api/quote?from=${from}&to=${to}`, { headers: authHeaders() });
+      const q = await res.json();
+      if (!q.ok) return;
+
+      const badgeColor = q.multiplier > 1 ? '#ef4444' : (q.multiplier < 1 ? '#10b981' : '#3b82f6');
+      box.innerHTML = `
+        Estimated Fare: <strong>${q.finalFare} INR</strong>
+        <span style="background:${badgeColor};color:#fff;font-size:0.72rem;padding:2px 8px;border-radius:999px;margin-left:8px;">
+          ${q.reason}
+        </span>`;
+    }
+
+    document.getElementById('fromStop').addEventListener('change', updateQuotePreview);
+    document.getElementById('toStop').addEventListener('change', updateQuotePreview);
 
     // Auto-restore session on reload
     (async function init() {

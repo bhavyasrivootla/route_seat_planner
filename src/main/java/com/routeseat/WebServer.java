@@ -27,6 +27,9 @@ public class WebServer {
     private record UserInfo(long id, String name, String email, String role) {
     }
 
+    private record PriceQuote(double baseFare, double multiplier, double finalFare, String reason) {
+    }
+
     public static void main(String[] args) throws Exception {
         long tripId = firstTrip();
         HttpServer server = HttpServer.create(new InetSocketAddress(8081), 0);
@@ -283,40 +286,46 @@ public class WebServer {
                         "{\"error\":\"Unauthorized\"}".getBytes(StandardCharsets.UTF_8));
                 return;
             }
-            String json = Db.tx(c -> {
-                StringBuilder sb = new StringBuilder("[");
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT b.booking_id, b.passenger_name, se.label, b.board_seq, b.alight_seq, " +
-                                "       s1.name, s2.name, b.fare_amount " +
-                                "FROM bookings b " +
-                                "JOIN seats se ON se.seat_id = b.seat_id " +
-                                "JOIN trips t ON t.trip_id = b.trip_id " +
-                                "JOIN stops s1 ON s1.route_id = t.route_id AND s1.seq = b.board_seq " +
-                                "JOIN stops s2 ON s2.route_id = t.route_id AND s2.seq = b.alight_seq " +
-                                "WHERE b.trip_id = ? AND b.status = 'CONFIRMED' " +
-                                "ORDER BY b.booking_id DESC")) {
-                    ps.setLong(1, tripId);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        boolean first = true;
-                        while (rs.next()) {
-                            if (!first)
-                                sb.append(",");
-                            first = false;
-                            sb.append("{\"id\":").append(rs.getLong(1))
-                                    .append(",\"passenger\":\"").append(escape(rs.getString(2))).append("\"")
-                                    .append(",\"seat\":\"").append(escape(rs.getString(3))).append("\"")
-                                    .append(",\"boardSeq\":").append(rs.getInt(4))
-                                    .append(",\"alightSeq\":").append(rs.getInt(5))
-                                    .append(",\"from\":\"").append(escape(rs.getString(6))).append("\"")
-                                    .append(",\"to\":\"").append(escape(rs.getString(7))).append("\"")
-                                    .append(",\"fare\":\"").append(rs.getBigDecimal(8)).append("\"}");
+            try {
+                String json = Db.tx(c -> {
+                    StringBuilder sb = new StringBuilder("[");
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "SELECT b.booking_id, b.passenger_name, se.label, b.board_seq, b.alight_seq, " +
+                                    "       s1.name, s2.name, b.fare_amount " +
+                                    "FROM bookings b " +
+                                    "JOIN seats se ON se.seat_id = b.seat_id " +
+                                    "JOIN trips t ON t.trip_id = b.trip_id " +
+                                    "JOIN stops s1 ON s1.route_id = t.route_id AND s1.seq = b.board_seq " +
+                                    "JOIN stops s2 ON s2.route_id = t.route_id AND s2.seq = b.alight_seq " +
+                                    "WHERE b.trip_id = ? AND b.status = 'CONFIRMED' " +
+                                    "ORDER BY b.booking_id DESC")) {
+                        ps.setLong(1, tripId);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            boolean first = true;
+                            while (rs.next()) {
+                                if (!first)
+                                    sb.append(",");
+                                first = false;
+                                sb.append("{\"id\":").append(rs.getLong(1))
+                                        .append(",\"passenger\":\"").append(escape(rs.getString(2))).append("\"")
+                                        .append(",\"seat\":\"").append(escape(rs.getString(3))).append("\"")
+                                        .append(",\"boardSeq\":").append(rs.getInt(4))
+                                        .append(",\"alightSeq\":").append(rs.getInt(5))
+                                        .append(",\"from\":\"").append(escape(rs.getString(6))).append("\"")
+                                        .append(",\"to\":\"").append(escape(rs.getString(7))).append("\"")
+                                        .append(",\"fare\":\"").append(rs.getBigDecimal(8)).append("\"}");
+                            }
                         }
                     }
-                }
-                sb.append("]");
-                return sb.toString();
-            });
-            send(exchange, 200, "application/json", json.getBytes(StandardCharsets.UTF_8));
+                    sb.append("]");
+                    return sb.toString();
+                });
+                send(exchange, 200, "application/json", json.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                e.printStackTrace();
+                send(exchange, 500, "application/json",
+                        ("{\"error\":\"" + escape(e.getMessage()) + "\"}").getBytes(StandardCharsets.UTF_8));
+            }
         });
 
         // 11. Cancel Booking API (POST /api/cancel?id=123)
@@ -334,9 +343,12 @@ public class WebServer {
             try {
                 BookingService book = new BookingService();
                 var adj = book.cancel(id);
+                String notified = promoteWaitlist(tripId);
                 String json = String.format(
-                        "{\"ok\":true,\"refund\":\"%s\",\"oldFare\":\"%s\"}",
-                        escape(String.valueOf(adj.refund())), escape(String.valueOf(adj.oldFare())));
+                        "{\"ok\":true,\"refund\":\"%s\",\"oldFare\":\"%s\",\"notified\":\"%s\"}",
+                        escape(String.valueOf(adj.refund())),
+                        escape(String.valueOf(adj.oldFare())),
+                        escape(notified));
                 send(exchange, 200, "application/json", json.getBytes(StandardCharsets.UTF_8));
             } catch (Exception e) {
                 send(exchange, 400, "application/json",
@@ -362,12 +374,14 @@ public class WebServer {
             try {
                 BookingService book = new BookingService();
                 var adj = book.changeAlightingStop(id, to);
+                String notified = promoteWaitlist(tripId);
                 String json = String.format(
-                        "{\"ok\":true,\"type\":\"%s\",\"newFare\":\"%s\",\"extra\":\"%s\",\"refund\":\"%s\"}",
+                        "{\"ok\":true,\"type\":\"%s\",\"newFare\":\"%s\",\"extra\":\"%s\",\"refund\":\"%s\",\"notified\":\"%s\"}",
                         escape(String.valueOf(adj.type())),
                         escape(String.valueOf(adj.newFare())),
                         escape(String.valueOf(adj.extraCharge())),
-                        escape(String.valueOf(adj.refund())));
+                        escape(String.valueOf(adj.refund())),
+                        escape(notified));
                 send(exchange, 200, "application/json", json.getBytes(StandardCharsets.UTF_8));
             } catch (Exception e) {
                 send(exchange, 409, "application/json",
@@ -431,9 +445,344 @@ public class WebServer {
             }
         });
 
+        // 14. Bottleneck-Aware Dynamic Pricing Quote API (GET /api/quote?from=1&to=5)
+        server.createContext("/api/quote", exchange -> {
+            if (authUser(exchange) == null) {
+                send(exchange, 401, "application/json",
+                        "{\"ok\":false,\"error\":\"Unauthorized\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                send(exchange, 405, "text/plain", "Method Not Allowed".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            try {
+                Map<String, String> p = parseQuery(exchange);
+                int from = Integer.parseInt(p.getOrDefault("from", "1"));
+                int to = Integer.parseInt(p.getOrDefault("to", "5"));
+                if (from >= to) {
+                    send(exchange, 400, "application/json",
+                            "{\"ok\":false,\"error\":\"Alighting stop must be after boarding stop.\"}"
+                                    .getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                PriceQuote q = computeDynamicQuote(tripId, from, to);
+                String json = String.format(Locale.US,
+                        "{\"ok\":true,\"baseFare\":%.0f,\"multiplier\":%.2f,\"finalFare\":%.0f,\"reason\":\"%s\"}",
+                        q.baseFare(), q.multiplier(), q.finalFare(), escape(q.reason()));
+                send(exchange, 200, "application/json", json.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                send(exchange, 500, "application/json",
+                        ("{\"ok\":false,\"error\":\"" + escape(e.getMessage()) + "\"}")
+                                .getBytes(StandardCharsets.UTF_8));
+            }
+        });
+
+        // 15. Split-Ticket ("Seat-Hop") Finder API (GET /api/split?from=1&to=5)
+        server.createContext("/api/split", exchange -> {
+            if (authUser(exchange) == null) {
+                send(exchange, 401, "application/json",
+                        "{\"found\":false,\"error\":\"Unauthorized\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                send(exchange, 405, "text/plain", "Method Not Allowed".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            try {
+                Map<String, String> p = parseQuery(exchange);
+                int from = Integer.parseInt(p.getOrDefault("from", "1"));
+                int to = Integer.parseInt(p.getOrDefault("to", "5"));
+                String json = findSplitTicket(tripId, from, to);
+                send(exchange, 200, "application/json", json.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                send(exchange, 500, "application/json",
+                        ("{\"found\":false,\"error\":\"" + escape(e.getMessage()) + "\"}")
+                                .getBytes(StandardCharsets.UTF_8));
+            }
+        });
+
+        // 16. Smart Waitlist API (GET list / POST join)
+        server.createContext("/api/waitlist", exchange -> {
+            UserInfo user = authUser(exchange);
+            if (user == null) {
+                send(exchange, 401, "application/json",
+                        "{\"ok\":false,\"error\":\"Unauthorized\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                try {
+                    String json = Db.tx(c -> {
+                        StringBuilder sb = new StringBuilder("[");
+                        try (PreparedStatement ps = c.prepareStatement(
+                                "SELECT w.id, w.passenger_name, w.board_seq, w.alight_seq, w.status, w.created_at " +
+                                        "FROM waitlist w WHERE w.trip_id = ? ORDER BY w.id ASC")) {
+                            ps.setLong(1, tripId);
+                            try (ResultSet rs = ps.executeQuery()) {
+                                boolean first = true;
+                                while (rs.next()) {
+                                    if (!first)
+                                        sb.append(",");
+                                    first = false;
+                                    sb.append("{\"id\":").append(rs.getLong(1))
+                                            .append(",\"passenger\":\"").append(escape(rs.getString(2))).append("\"")
+                                            .append(",\"boardSeq\":").append(rs.getInt(3))
+                                            .append(",\"alightSeq\":").append(rs.getInt(4))
+                                            .append(",\"status\":\"").append(escape(rs.getString(5))).append("\"")
+                                            .append(",\"createdAt\":\"").append(escape(String.valueOf(rs.getTimestamp(6)))).append("\"}");
+                                }
+                            }
+                        }
+                        sb.append("]");
+                        return sb.toString();
+                    });
+                    send(exchange, 200, "application/json", json.getBytes(StandardCharsets.UTF_8));
+                } catch (Exception e) {
+                    e.printStackTrace();
+                    send(exchange, 500, "application/json",
+                            ("{\"ok\":false,\"error\":\"" + escape(e.getMessage()) + "\"}")
+                                    .getBytes(StandardCharsets.UTF_8));
+                }
+            } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                Map<String, String> p = parseQuery(exchange);
+                String name = p.getOrDefault("name", user.name()).trim();
+                int from = Integer.parseInt(p.getOrDefault("from", "1"));
+                int to = Integer.parseInt(p.getOrDefault("to", "5"));
+                if (from >= to) {
+                    send(exchange, 400, "application/json",
+                            "{\"ok\":false,\"error\":\"Invalid segment.\"}".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                Db.tx(c -> {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "INSERT INTO waitlist(trip_id, passenger_name, board_seq, alight_seq, status) VALUES (?, ?, ?, ?, 'WAITING')")) {
+                        ps.setLong(1, tripId);
+                        ps.setString(2, name.isEmpty() ? user.name() : name);
+                        ps.setInt(3, from);
+                        ps.setInt(4, to);
+                        ps.executeUpdate();
+                    }
+                    return null;
+                });
+                send(exchange, 200, "application/json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+            } else {
+                send(exchange, 405, "text/plain", "Method Not Allowed".getBytes(StandardCharsets.UTF_8));
+            }
+        });
+
+        // 17. Stop-by-Stop Boarding Manifest API (JSON)
+        server.createContext("/api/manifest", exchange -> {
+            if (authUser(exchange) == null) {
+                send(exchange, 401, "application/json",
+                        "{\"error\":\"Unauthorized\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            try {
+                String json = buildManifestJson(tripId);
+                send(exchange, 200, "application/json", json.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                e.printStackTrace();
+                send(exchange, 500, "application/json",
+                        ("{\"error\":\"" + escape(e.getMessage()) + "\"}").getBytes(StandardCharsets.UTF_8));
+            }
+        });
+
+        // 18. Stop-by-Stop Boarding Manifest CSV Download
+        server.createContext("/api/manifest.csv", exchange -> {
+            if (authUser(exchange) == null) {
+                send(exchange, 401, "text/plain", "Unauthorized".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            try {
+                String csv = buildManifestCsv(tripId);
+                exchange.getResponseHeaders().set("Content-Disposition",
+                        "attachment; filename=\"boarding_manifest.csv\"");
+                send(exchange, 200, "text/csv; charset=UTF-8", csv.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                e.printStackTrace();
+                send(exchange, 500, "text/plain", ("Error: " + e.getMessage()).getBytes(StandardCharsets.UTF_8));
+            }
+        });
+
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         System.out.println("Route Seat Planner running at http://localhost:8081 (tripId=" + tripId + ")");
+    }
+
+    private static PriceQuote computeDynamicQuote(long tripId, int from, int to) {
+        ReportingService rep = new ReportingService();
+        var segments = rep.segmentLoads(tripId);
+
+        boolean crossesBottleneck = false;
+        boolean allLowLoad = true;
+        int segmentCount = 0;
+
+        for (int i = 0; i < segments.size(); i++) {
+            int segStartSeq = i + 1;
+            if (segStartSeq >= from && segStartSeq < to) {
+                var seg = segments.get(i);
+                segmentCount++;
+                if (seg.bottleneck() || seg.loadPct() >= 50.0) {
+                    crossesBottleneck = true;
+                }
+                if (seg.loadPct() >= 25.0) {
+                    allLowLoad = false;
+                }
+            }
+        }
+
+        double baseFare = segmentCount * 150.0;
+        double multiplier = 1.0;
+        String reason = "Standard Fare";
+
+        if (crossesBottleneck) {
+            multiplier = 1.15;
+            reason = "Surge +15% (crosses bottleneck)";
+        } else if (allLowLoad && segmentCount > 0) {
+            multiplier = 0.90;
+            reason = "Off-Peak -10% (low demand)";
+        }
+
+        double finalFare = Math.round(baseFare * multiplier);
+        return new PriceQuote(baseFare, multiplier, finalFare, reason);
+    }
+
+    private static String findSplitTicket(long tripId, int from, int to) {
+        if (to - from < 2) {
+            return "{\"found\":false}";
+        }
+        return Db.tx(c -> {
+            Map<Integer, String> stopNames = new HashMap<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT s.seq, s.name FROM stops s JOIN trips t ON t.route_id = s.route_id WHERE t.trip_id = ?")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        stopNames.put(rs.getInt(1), rs.getString(2));
+                    }
+                }
+            }
+
+            List<Long> seatIds = new ArrayList<>();
+            Map<Long, String> seatLabels = new HashMap<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT se.seat_id, se.label FROM trip_seats ts " +
+                            "JOIN seats se ON se.seat_id = ts.seat_id " +
+                            "WHERE ts.trip_id = ? ORDER BY se.row_no, se.col_no")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        long id = rs.getLong(1);
+                        seatIds.add(id);
+                        seatLabels.put(id, rs.getString(2));
+                    }
+                }
+            }
+
+            Map<Long, List<int[]>> occ = new HashMap<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT seat_id, board_seq, alight_seq FROM bookings " +
+                            "WHERE trip_id = ? AND status = 'CONFIRMED'")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        occ.computeIfAbsent(rs.getLong(1), k -> new ArrayList<>())
+                                .add(new int[] { rs.getInt(2), rs.getInt(3) });
+                    }
+                }
+            }
+
+            for (int mid = from + 1; mid < to; mid++) {
+                String leg1Seat = firstFreeSeat(seatIds, seatLabels, occ, from, mid);
+                String leg2Seat = firstFreeSeat(seatIds, seatLabels, occ, mid, to);
+                if (leg1Seat != null && leg2Seat != null) {
+                    return String.format(
+                            "{\"found\":true,\"mid\":%d,\"fromName\":\"%s\",\"midName\":\"%s\",\"toName\":\"%s\"," +
+                                    "\"leg1Seat\":\"%s\",\"leg2Seat\":\"%s\"}",
+                            mid,
+                            escape(stopNames.getOrDefault(from, "Stop " + from)),
+                            escape(stopNames.getOrDefault(mid, "Stop " + mid)),
+                            escape(stopNames.getOrDefault(to, "Stop " + to)),
+                            escape(leg1Seat),
+                            escape(leg2Seat));
+                }
+            }
+            return "{\"found\":false}";
+        });
+    }
+
+    private static String firstFreeSeat(List<Long> seatIds, Map<Long, String> labels,
+            Map<Long, List<int[]>> occ, int board, int alight) {
+        for (long id : seatIds) {
+            boolean free = true;
+            for (int[] iv : occ.getOrDefault(id, List.of())) {
+                if (iv[0] < alight && iv[1] > board) {
+                    free = false;
+                    break;
+                }
+            }
+            if (free) {
+                return labels.get(id);
+            }
+        }
+        return null;
+    }
+
+    private static String promoteWaitlist(long tripId) {
+        return Db.tx(c -> {
+            List<Long> seatIds = new ArrayList<>();
+            Map<Long, String> seatLabels = new HashMap<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT se.seat_id, se.label FROM trip_seats ts " +
+                            "JOIN seats se ON se.seat_id = ts.seat_id " +
+                            "WHERE ts.trip_id = ? ORDER BY se.row_no, se.col_no")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        long id = rs.getLong(1);
+                        seatIds.add(id);
+                        seatLabels.put(id, rs.getString(2));
+                    }
+                }
+            }
+
+            Map<Long, List<int[]>> occ = new HashMap<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT seat_id, board_seq, alight_seq FROM bookings " +
+                            "WHERE trip_id = ? AND status = 'CONFIRMED'")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        occ.computeIfAbsent(rs.getLong(1), k -> new ArrayList<>())
+                                .add(new int[] { rs.getInt(2), rs.getInt(3) });
+                    }
+                }
+            }
+
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT id, passenger_name, board_seq, alight_seq FROM waitlist " +
+                            "WHERE trip_id = ? AND status = 'WAITING' ORDER BY id ASC")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        long wid = rs.getLong(1);
+                        String wName = rs.getString(2);
+                        int board = rs.getInt(3);
+                        int alight = rs.getInt(4);
+                        String freeSeat = firstFreeSeat(seatIds, seatLabels, occ, board, alight);
+                        if (freeSeat != null) {
+                            try (PreparedStatement up = c.prepareStatement(
+                                    "UPDATE waitlist SET status = 'NOTIFIED' WHERE id = ?")) {
+                                up.setLong(1, wid);
+                                up.executeUpdate();
+                            }
+                            return wName + " (" + board + "->" + alight + ", seat " + freeSeat + ")";
+                        }
+                    }
+                }
+            }
+            return "";
+        });
     }
 
     private static UserInfo authUser(HttpExchange ex) {
@@ -586,6 +935,129 @@ public class WebServer {
 
             sb.append("]}");
             return sb.toString();
+        });
+    }
+
+    private static String buildManifestJson(long tripId) {
+        return Db.tx(c -> {
+            List<Integer> stopSeqs = new ArrayList<>();
+            Map<Integer, String> stopNames = new HashMap<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT s.seq, s.name FROM stops s JOIN trips t ON t.route_id = s.route_id " +
+                            "WHERE t.trip_id = ? ORDER BY s.seq")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        int seq = rs.getInt(1);
+                        stopSeqs.add(seq);
+                        stopNames.put(seq, rs.getString(2));
+                    }
+                }
+            }
+
+            List<String[]> bookings = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT b.passenger_name, se.label, b.board_seq, b.alight_seq " +
+                            "FROM bookings b JOIN seats se ON se.seat_id = b.seat_id " +
+                            "WHERE b.trip_id = ? AND b.status = 'CONFIRMED' " +
+                            "ORDER BY se.row_no, se.col_no")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        bookings.add(new String[] {
+                                rs.getString(1),
+                                rs.getString(2),
+                                String.valueOf(rs.getInt(3)),
+                                String.valueOf(rs.getInt(4))
+                        });
+                    }
+                }
+            }
+
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < stopSeqs.size(); i++) {
+                int seq = stopSeqs.get(i);
+                if (i > 0) sb.append(",");
+
+                List<String> boarding = new ArrayList<>();
+                List<String> alighting = new ArrayList<>();
+                List<String> staying = new ArrayList<>();
+
+                for (String[] b : bookings) {
+                    int bSeq = Integer.parseInt(b[2]);
+                    int aSeq = Integer.parseInt(b[3]);
+                    String label = b[0] + " (" + b[1] + ")";
+                    if (bSeq == seq) boarding.add(label);
+                    else if (aSeq == seq) alighting.add(label);
+                    else if (bSeq < seq && aSeq > seq) staying.add(label);
+                }
+
+                sb.append("{\"seq\":").append(seq)
+                        .append(",\"name\":\"").append(escape(stopNames.get(seq))).append("\"")
+                        .append(",\"boarding\":\"").append(escape(String.join(", ", boarding))).append("\"")
+                        .append(",\"alighting\":\"").append(escape(String.join(", ", alighting))).append("\"")
+                        .append(",\"staying\":\"").append(escape(String.join(", ", staying))).append("\"}");
+            }
+            sb.append("]");
+            return sb.toString();
+        });
+    }
+
+    private static String buildManifestCsv(long tripId) {
+        return Db.tx(c -> {
+            List<Integer> seqs = new ArrayList<>();
+            Map<Integer, String> names = new HashMap<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT s.seq, s.name FROM stops s JOIN trips t ON t.route_id = s.route_id " +
+                            "WHERE t.trip_id = ? ORDER BY s.seq")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        seqs.add(rs.getInt(1));
+                        names.put(rs.getInt(1), rs.getString(2));
+                    }
+                }
+            }
+
+            List<String[]> bookings = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT b.passenger_name, se.label, b.board_seq, b.alight_seq " +
+                            "FROM bookings b JOIN seats se ON se.seat_id = b.seat_id " +
+                            "WHERE b.trip_id = ? AND b.status = 'CONFIRMED' " +
+                            "ORDER BY se.row_no, se.col_no")) {
+                ps.setLong(1, tripId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        bookings.add(new String[] {
+                                rs.getString(1),
+                                rs.getString(2),
+                                String.valueOf(rs.getInt(3)),
+                                String.valueOf(rs.getInt(4))
+                        });
+                    }
+                }
+            }
+
+            StringBuilder csv = new StringBuilder("Stop Seq,Stop Name,Boarding,Alighting,Staying On\n");
+            for (int seq : seqs) {
+                List<String> boarding = new ArrayList<>();
+                List<String> alighting = new ArrayList<>();
+                List<String> staying = new ArrayList<>();
+                for (String[] b : bookings) {
+                    int bSeq = Integer.parseInt(b[2]);
+                    int aSeq = Integer.parseInt(b[3]);
+                    String label = b[0] + " (" + b[1] + ")";
+                    if (bSeq == seq) boarding.add(label);
+                    else if (aSeq == seq) alighting.add(label);
+                    else if (bSeq < seq && aSeq > seq) staying.add(label);
+                }
+                csv.append(seq).append(",\"")
+                        .append(names.get(seq).replace("\"", "\"\"")).append("\",\"")
+                        .append(String.join("; ", boarding).replace("\"", "\"\"")).append("\",\"")
+                        .append(String.join("; ", alighting).replace("\"", "\"\"")).append("\",\"")
+                        .append(String.join("; ", staying).replace("\"", "\"\"")).append("\"\n");
+            }
+            return csv.toString();
         });
     }
 
