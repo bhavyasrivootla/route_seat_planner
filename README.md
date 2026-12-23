@@ -1,42 +1,80 @@
 # Route Seat Planner
 
-Java 17 + MySQL 8 seat booking for multi-stop shuttle routes: segment-based seat reuse, preference/group seating,
-concurrency-safe holds, distance- and demand-aware fares, segment modification, and bottleneck analytics.
+A full-stack bus seat reservation and route analytics dashboard built with **Java 17**, **MySQL 8**, and a custom **HTML/CSS/JS** frontend (zero external web frameworks).
 
-## Run
-```bash
-mysql -u root -p < sql/schema.sql && mysql -u root -p < sql/seed.sql
-export RSP_DB_URL='jdbc:mysql://localhost:3306/route_seat_planner?serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true' RSP_DB_USER=root RSP_DB_PASS=...
-mvn -q compile exec:java            # runs Demo (resets trip 1 each run)
-# DB-free logic tests (no Maven/MySQL needed):
-javac -d out $(find src -name '*.java') && java -cp out com.routeseat.PureLogicTests
-```
+It models seats as **half-open route intervals** `[board_seq, alight_seq)` so multiple passengers can safely share the same physical seat on non-overlapping stretches of a trip, while preventing double-bookings under high concurrency using MySQL transactions and row-level locking.
 
-## Model
-A stop has a `seq` (1..N). A passenger occupies the **half-open interval `[board_seq, alight_seq)`** on one seat,
-so Alice 1->3 and Bob 3->5 share a seat; two segments conflict iff `b1 < a2 AND b2 < a1`.
+---
+
+## Features
+
+- **Authentication & Persistent Sessions:** User registration and login with salted SHA-256 password hashing. Sessions are stored in a MySQL `sessions` table so logins survive server restarts.
+- **Sidebar-Navigated Dashboard:** Clean single-page interface with **Overview**, **Live Seat Map**, **Book a Segment**, **My Bookings**, **Reports**, **Manifest**, and **Race Mode Tester**.
+- **Live Seat-Segment Matrix:** Real-time occupancy table across all 20 physical seats (`1A`–`5D`) and 5 route stops (`Airport → Tech Park → Central Station → University → Downtown`), plus a **Reset Bus** control.
+- **Segment Booking & Modifications:** Book any stop-to-stop segment, view active bookings with calculated fares, shorten trips for automatic partial refunds, or cancel bookings to immediately free up those segments.
+- **Concurrency Stress Testing (Race Mode):** Simulates 30 simultaneous full-route booking requests against MySQL using row-level locks and verifies **`0` overlap violations**.
+- **Analytics & Bottleneck Reports:** Live KPI cards (Seat-km Utilization %, Total Revenue, Yield per Seat-km, Seats Used), visual segment load bars flagging the **bottleneck** segment in red, and per-seat reuse counts.
+
+### Advanced Features
+
+1. **Zero-Waste Gap Scoring** – Minimizes fragmented empty seat gaps across stops.
+2. **Bottleneck-Aware Dynamic Pricing** – Applies +15% surge on bottleneck segments and -10% off-peak discounts.
+3. **Split-Ticket (Seat-Hop) Finder** – Suggests 1-transfer multi-seat routes when direct seats are full.
+4. **Smart Waitlisting** – Queues passengers on `NO_SEATS` and auto-notifies them when cancellations or shortened trips free a seat.
+5. **Stop-by-Stop Boarding Manifest** – Shows boarding, alighting, and staying-on passengers at every stop with one-click CSV export.
+
+---
+
+## Tech Stack
+
+- **Backend:** Java 17, `com.sun.net.httpserver`, Maven
+- **Database:** MySQL 8 (transactions & row-level locking)
+- **Frontend:** Vanilla HTML5, CSS3, JavaScript (Fetch API, `localStorage`)
+
+---
+
+## Database Schema
+
+Key tables used in `route_seat_planner`:
 
 | Table | Purpose |
-|---|---|
-| routes, stops(km, minutes_from_start) | geometry; fare distance and boarding time |
-| vehicles, seats(row, col, type) | physical layout (2+2 demo: A/D window, B/C aisle) |
-| trips, trip_seats | scheduled run; `trip_seats` is also the per-trip lock anchor (trigger-populated) |
-| fare_configs, peak_rules, demand_rules | base/per-km/min fare, time-of-day windows, load tiers |
-| seat_holds | short-lived reservations with `expires_at` and the quoted price lock |
-| bookings (+ `booking_ref` per group) | confirmed seat-segments |
-| fare_breakdowns | 1:1 fare snapshot per booking (updated on modification) |
-| booking_adjustments | audit of SHORTEN / EXTEND / CANCEL with fare delta and refund |
+| :--- | :--- |
+| `users` | Registered accounts (`user_id`, `full_name`, `email`, `password_hash`, `role`) |
+| `sessions` | Persistent login tokens linked to `users` (`token`, `user_id`, `created_at`) |
+| `stops` | Ordered route stops (`seq`, `name`, `route_id`) |
+| `seats` & `trip_seats` | Physical seat layout (`1A`–`5D`, `WINDOW` / `AISLE`) assigned to a trip |
+| `bookings` | Confirmed and cancelled reservations using `[board_seq, alight_seq)` |
+| `seat_holds` | Temporary holds during booking confirmation |
+| `waitlist` | Waitlisted passenger requests (`id`, `trip_id`, `passenger_name`, `board_seq`, `alight_seq`, `status`) |
+| `fare_breakdowns` & `booking_adjustments` | Fare calculations and shorten/cancel refund records |
 
-## How each requirement is met
-- **Fare** (`FareCalculator`): rule pipeline base -> distance -> peak (matched on *boarding time at the passenger's stop*) -> demand (busiest segment load % in the requested range) -> total with minimum floor, BigDecimal HALF_UP. Persisted per booking in `fare_breakdowns`.
-- **Segment reuse** (`SegmentMath`, `TripRepository.loadOccupancy`): occupancy = confirmed bookings + unexpired ACTIVE holds; seats free iff no overlapping interval.
-- **Preference & group** (`SeatAllocator`): slide an n-seat window over free seats ordered by (row, col); cost = column gaps + aisle crossing + row breaks + 25 per unmet preference + 0.5 x fragmentation slack. Slack is the unused stops either side of the new segment on that seat, so a request lands where it chains onto an existing booking (Bob takes Alice's seat) and keeps long free runs intact. Preferences are soft.
-- **Holds & concurrency**: every write transaction first does `SELECT ... FROM trip_seats WHERE trip_id=? ORDER BY seat_id FOR UPDATE` (READ COMMITTED => row locks only, fixed order => no deadlocks). Under that lock it re-reads occupancy, allocates and inserts, so double-booking an overlapping segment is impossible, and different trips never block each other. Expiry is judged by `expires_at > NOW(3)` on the DB clock; `HoldSweeper` only tidies status. Confirm re-locks, requires all of the token's holds to be live, and re-prices with the **price lock stored on the hold**, so the quote shown is the quote honoured. Deadlock/lock-timeout are retried (`Db.tx`).
-- **Modification**: *shorten* always works and refunds the difference; *extend* needs the same seat free on `[oldAlight, newAlight)` (else `SEGMENT_UNAVAILABLE` with the farthest reachable stop). Both reuse the booking's price lock, so the difference reflects distance only. *Cancel* is per passenger (partial group cancel) with tiered refund (`RefundPolicy`: >=60 min 100%, >=15 min 50%, else 0).
-- **Reporting** (`ReportingService`, pure SQL): per-segment load with bottleneck flag, seat-km utilization and revenue per seat-km, per-seat reuse, historical route bottlenecks, and an overlap audit query that must return 0.
+### Extra Tables Setup (if starting fresh)
 
-## Assumptions / extension points
-- Stop `seq` contiguous from 1; km and minutes increase with seq. A booking's segment validity is enforced in code (add a stops FK via a denormalised `route_id` if you want it in the schema).
-- Demand multiplier uses load at quote time before the new seats are added. Group members share one segment.
-- Locking all seat rows of a trip is simple and ideal for shuttle-sized vehicles (<~100 seats). For very large vehicles, lock only candidate seats in seat_id order after a pre-filter.
-- Use a connection pool (HikariCP) and JUnit in a real build; `Db`/`PureLogicTests` are deliberately dependency-free.
+```sql
+USE route_seat_planner;
+
+CREATE TABLE IF NOT EXISTS users (
+  user_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  full_name VARCHAR(100) NOT NULL,
+  email VARCHAR(120) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  role ENUM('USER','ADMIN') NOT NULL DEFAULT 'USER',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token VARCHAR(64) PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS waitlist (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  trip_id BIGINT NOT NULL,
+  passenger_name VARCHAR(120) NOT NULL,
+  board_seq INT NOT NULL,
+  alight_seq INT NOT NULL,
+  status ENUM('WAITING', 'NOTIFIED') NOT NULL DEFAULT 'WAITING',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
